@@ -10,6 +10,12 @@
   C.SHELF_HEIGHT = 540;
   C.EPISODE_PAGE_SIZE = 24;
   C.HISTORY_KEY = 'khophim_tv_watch_history';
+  try {
+    if (global.localStorage && global.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+      ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(function (k) { global.localStorage.removeItem(k); });
+      global.localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
+    }
+  } catch (ignore) {}
   C.safeUrl = function (value) {
     var url = String(value || '').replace(/^\s+|\s+$/g, '');
     if (url.indexOf('//') === 0) url = 'https:' + url;

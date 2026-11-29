@@ -428,9 +428,11 @@
       if (currentFocus) { currentFocus.classList.remove('tv-focused'); currentFocus.blur(); }
     }, 5000);
   }
-  function startPlayback(index, resume) {
+  var triedServers = {};
+  function startPlayback(index, resume, isAutoFallback) {
     var episode = episodes()[index];
     if (!episode || !movie) return;
+    if (!isAutoFallback) { triedServers = {}; triedServers[activeServerIndex] = true; }
     var url = C.stream(episode);
     if (!url) { toast('Tập này chưa có luồng phát trực tiếp. Hãy chọn nguồn khác.'); return; }
     if (scene === 'player') saveProgress(false);
@@ -454,6 +456,29 @@
     showHud(false);
     focus(el('pause'));
     player.open(url, resume || 0);
+  }
+  function tryNextFallbackServer() {
+    if (!detail || !detail.episodes || detail.episodes.length < 2 || !activeEpisode) return false;
+    var total = detail.episodes.length, offset, idx, srv, list, i, ep;
+    for (offset = 1; offset < total; offset++) {
+      idx = (activeServerIndex + offset) % total;
+      if (triedServers[idx]) continue;
+      srv = detail.episodes[idx];
+      list = srv && srv.server_data ? srv.server_data : [];
+      for (i = 0; i < list.length; i++) {
+        ep = list[i];
+        if (ep && (ep.slug === activeEpisode.slug || ep.name === activeEpisode.name) && C.stream(ep)) {
+          triedServers[idx] = true;
+          activeServerIndex = idx;
+          episodePage = Math.floor(i / C.EPISODE_PAGE_SIZE);
+          renderDetail();
+          text('player-message', 'Nguồn lỗi, đang tự chuyển sang ' + (srv.server_name || 'Server ' + (idx + 1)) + '...');
+          startPlayback(i, player.position || 0, true);
+          return true;
+        }
+      }
+    }
+    return false;
   }
   function stopPlayback() {
     saveProgress(false);
@@ -479,7 +504,7 @@
   }
   var player = new global.KhoPlayer({
     message: function (message) { text('player-message', message); },
-    error: function (message) { text('player-message', message); showHud(true); focus(el('player-back')); },
+    error: function (message) { if (tryNextFallbackServer()) return; text('player-message', message); showHud(true); focus(el('player-back')); },
     state: function (state) {
       text('pause', state === 'paused' ? 'Tiếp tục' : 'Tạm dừng');
       showHud(state === 'paused');

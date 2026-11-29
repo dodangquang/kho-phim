@@ -25,6 +25,14 @@
   let searchDebounceTimer = null;
   let detailGeneration = 0;
   let directWasPaused = false;
+  let triedServerIndices = new Set();
+
+  try {
+    if (localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+      ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(k => localStorage.removeItem(k));
+      localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
+    }
+  } catch (_) {}
 
   // DOM Elements
   const views = {
@@ -1009,7 +1017,8 @@
   }
 
   // Video Playback Engine (Native iOS HLS + hls.js + Auto Web Embed fallback)
-  function startVideoPlayback(movie, episode, allServerEpisodes, serverName, resumePosition = 0) {
+  function startVideoPlayback(movie, episode, allServerEpisodes, serverName, resumePosition = 0, isAutoFallback = false) {
+    if (!isAutoFallback) triedServerIndices = new Set([currentServerIndex]);
     if (currentPlayingMovie) trackAndSaveHistory();
     currentPlayingMovie = movie;
     currentPlayingEpisode = episode;
@@ -1076,7 +1085,30 @@
     else handlePlaybackError('', '');
   }
 
+  function tryNextFallbackServer() {
+    if (!currentPlayingMovie || !currentPlayingEpisode || !Array.isArray(currentDetailEpisodes) || currentDetailEpisodes.length < 2) return false;
+    const total = currentDetailEpisodes.length;
+    for (let offset = 1; offset < total; offset++) {
+      const idx = (currentServerIndex + offset) % total;
+      if (triedServerIndices.has(idx)) continue;
+      const srv = currentDetailEpisodes[idx];
+      const list = Array.isArray(srv && srv.server_data) ? srv.server_data : [];
+      const match = list.find(ep => ep && (ep.slug === currentPlayingEpisode.slug || ep.name === currentPlayingEpisode.name) && (ep.link_m3u8 || '').trim());
+      if (!match) continue;
+      triedServerIndices.add(idx);
+      currentServerIndex = idx;
+      const buttons = document.querySelectorAll('#detail-servers .server-btn');
+      buttons.forEach((b, i) => b.classList.toggle('active', i === idx));
+      const resumeSec = Number.isFinite(videoPlayer.currentTime) && videoPlayer.currentTime > 0 ? videoPlayer.currentTime : (lastRecordedHistorySec || 0);
+      showPlayerToast(`Nguồn lỗi, đang tự chuyển sang ${srv.server_name || `Server ${idx + 1}`}...`);
+      startVideoPlayback(currentPlayingMovie, match, list, srv.server_name || `Server ${idx + 1}`, resumeSec, true);
+      return true;
+    }
+    return false;
+  }
+
   function handlePlaybackError(streamUrl, embedUrl) {
+    if (currentPlayerMode === 'hls' && tryNextFallbackServer()) return;
     // Auto-fallback to Web Embed if available
     if (embedUrl && currentPlayerMode === 'hls') {
       console.warn('Direct stream failed, automatically switching to Web Embed.');

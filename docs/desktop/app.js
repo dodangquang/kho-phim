@@ -55,6 +55,14 @@
   let playbackMovie = null;
   let currentPlayerMode = 'hls'; // 'hls' or 'embed'
   let hudTimer = null;
+  let triedServerIndices = new Set();
+
+  try {
+    if (localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+      ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(k => localStorage.removeItem(k));
+      localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
+    }
+  } catch (_) {}
 
   // DOM Elements
   const tvApp = document.getElementById('tv-app');
@@ -70,10 +78,40 @@
   const iframePlayer = document.getElementById('tv-iframe-player');
   const playerHud = document.getElementById('tv-player-hud');
   const tvToast = document.getElementById('tv-toast');
+  function tryNextFallbackServer() {
+    if (!currentEpisode || !Array.isArray(currentDetailEpisodes) || currentDetailEpisodes.length < 2) return false;
+    const total = currentDetailEpisodes.length;
+    for (let offset = 1; offset < total; offset++) {
+      const idx = (currentServerIndex + offset) % total;
+      if (triedServerIndices.has(idx)) continue;
+      const srv = currentDetailEpisodes[idx];
+      const list = Array.isArray(srv && srv.server_data) ? srv.server_data : [];
+      const match = list.find(ep => ep && (ep.slug === currentEpisode.slug || ep.name === currentEpisode.name) && sanitizeUrl(ep.link_m3u8));
+      if (!match) continue;
+      triedServerIndices.add(idx);
+      currentServerIndex = idx;
+      const pills = document.querySelectorAll('#tv-detail-servers .tv-server-pill');
+      pills.forEach((p, i) => p.classList.toggle('active', i === idx));
+      renderDetailEpisodes(list, srv.server_name);
+      const resumeMs = directSnapshot && directSnapshot.position > 0 ? Math.round(directSnapshot.position * 1000) : 0;
+      const nextEp = {
+        name: match.name || currentEpisode.name,
+        slug: match.slug || currentEpisode.slug,
+        linkM3u8: sanitizeUrl(match.link_m3u8),
+        linkEmbed: sanitizeUrl(match.link_embed),
+        serverName: srv.server_name || ''
+      };
+      showToast(`Nguồn lỗi, đang tự chuyển sang ${srv.server_name || `Server ${idx + 1}`}...`);
+      startVideoPlayback(nextEp, resumeMs, true);
+      return true;
+    }
+    return false;
+  }
   const playback = new window.KhoVideoPlayer(videoPlayer, {
     onBeforeError: () => { captureDirectState(); persistPlaybackProgress(); },
     onError: () => {
       if (!currentEpisode || !playerOverlay.classList.contains('open')) return;
+      if (tryNextFallbackServer()) return;
       const embed = sanitizeUrl(currentEpisode.linkEmbed);
       if (embed) startEmbedPlayback(embed, true);
       else showPlaybackError('Không thể tải luồng phim. Hãy thử lại hoặc chọn server khác.');
@@ -911,14 +949,15 @@
   // ==========================================================================
   // FULLSCREEN VIDEO PLAYER WITH HLS & AUTO EMBED FALLBACK
   // ==========================================================================
-  function startVideoPlayback(episode, resumePositionMs = 0) {
+  function startVideoPlayback(episode, resumePositionMs = 0, isAutoFallback = false) {
+    if (!isAutoFallback) triedServerIndices = new Set([currentServerIndex]);
     persistPlaybackProgress();
     playback.stop();
     currentEpisode = episode;
     playbackMovie = currentMovieDetail;
     directSnapshot = { position: Math.max(0, resumePositionMs / 1000), duration: 0, paused: false };
     lastProgressSave = 0;
-    showToast(`Đang mở: ${episode.name}`);
+    if (!isAutoFallback) showToast(`Đang mở: ${episode.name}`);
 
     document.getElementById('tv-player-movie-title').textContent = currentMovieDetail ? (currentMovieDetail.name || currentMovieDetail.origin_name) : 'Kho Phim';
     document.getElementById('tv-player-ep-name').textContent = episode.name;
