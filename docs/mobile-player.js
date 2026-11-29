@@ -165,6 +165,12 @@
           maxBufferSize: 24 * 1024 * 1024,
           capLevelToPlayerSize: true,
           startLevel: 0,
+          manifestLoadingMaxRetry: 0,
+          levelLoadingMaxRetry: 0,
+          fragLoadingMaxRetry: 2,
+          manifestLoadingTimeOut: 6000,
+          levelLoadingTimeOut: 6000,
+          fragLoadingTimeOut: 8000,
           startPosition: s.pendingSeek === null ? -1 : s.pendingSeek,
           ...(fLoader ? { fLoader } : {})
         });
@@ -172,7 +178,7 @@
         s.awaitingManifest = true;
         // Manifest errors can remain nonfatal while HLS.js retries. Bound the
         // initial wait even though the media element is internally paused.
-        watch(s);
+        watch(s, 10000);
         hls.on(Hls.Events.MEDIA_ATTACHED, () => {
           if (live(s) && s.hls === hls) hls.loadSource(s.url);
         });
@@ -186,7 +192,14 @@
         });
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (!live(s) || s.hls !== hls || !data.fatal) return;
-          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && s.networkRetries++ < 1) {
+          const details = data.details || '';
+          const status = data.response && data.response.code;
+          const unrecoverableLoad = details === 'manifestLoadError' || details === 'manifestLoadTimeOut' ||
+            details === 'levelLoadError' || details === 'levelLoadTimeOut' ||
+            status === 404 || status === 403 || status === 0;
+          if (unrecoverableLoad) {
+            fail(s);
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && s.networkRetries++ < 1) {
             hls.startLoad(video.currentTime || 0);
             watch(s);
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && s.mediaRetries++ < 1) {

@@ -48,6 +48,7 @@ function mocked(routes) {
     requests.push({ url, options });
     const value = routes[url];
     if (value === undefined) throw Error('Unexpected URL ' + url);
+    if (value instanceof Response) return value.clone();
     return new Response(typeof value === 'string' ? value : JSON.stringify(value), { status: 200 });
   }});
   return { source, requests };
@@ -282,11 +283,48 @@ test('HTTP detail responses bypass browser and CDN caches while catalogue cachin
   }
 });
 
-test('upstream errors do not fall back to retired source', async () => {
-  let count = 0;
-  const source = createSource({ fetchImpl: async () => { count++; return new Response('Unavailable', { status: 503 }); } });
+test('upstream errors try Motchill mirrors and backup API without falling back to retired sources', async () => {
+  const urls = [];
+  const source = createSource({ fetchImpl: async url => { urls.push(url); return new Response('Unavailable', { status: 503 }); } });
   await assert.rejects(source('danh-sach/phim-moi-cap-nhat'), { status: 502 });
-  assert.equal(count, 1);
+  assert.equal(urls.length, 4);
+  assert.ok(urls.every(u => /^https:\/\/(?:motchillko\.com|motchilli\.biz|motchillm\.net|phimapi\.com)\//.test(u)));
+});
+
+test('fails over to backup Motchill mirror domain when primary domain is down', async () => {
+  const urls = [];
+  const source = createSource({ fetchImpl: async url => {
+    urls.push(url);
+    if (url.startsWith('https://motchillko.com')) return new Response('Down', { status: 502 });
+    if (url.startsWith('https://motchilli.biz')) return new Response(listPageHtml(itemHtml('mirror-ok', 'Phim Mirror', 'Full Vietsub', '/wp-content/uploads/2026/11/a.webp')));
+    throw new Error('Unexpected URL ' + url);
+  }});
+  const res = await source('danh-sach/phim-moi-cap-nhat');
+  assert.equal(res.json.items[0].slug, 'tp--mirror-ok');
+  assert.equal(res.json.items[0].poster_url, 'https://motchilli.biz/wp-content/uploads/2026/11/a.webp');
+  // Subsequent request remembers healthy mirror first
+  await source('danh-sach/phim-le');
+  assert.ok(urls[2].startsWith('https://motchilli.biz/'));
+});
+
+test('falls back to secondary backup API when all Motchill mirrors fail, keeping ad filtering', async () => {
+  const { source } = mocked({
+    'https://motchillko.com/phim/backup-film/': new Response('Down', { status: 503 }),
+    'https://motchilli.biz/phim/backup-film/': new Response('Down', { status: 503 }),
+    'https://motchillm.net/phim/backup-film/': new Response('Down', { status: 503 }),
+    'https://phimapi.com/phim/backup-film': {
+      status: true,
+      movie: { slug: 'backup-film', name: 'Phim Dự Phòng', origin_name: 'Backup', type: 'single', year: 2026, poster_url: 'https://phimimg.com/p.webp' },
+      episodes: [{ server_name: 'Vietsub', server_data: [{ name: 'Full', slug: 'full', link_m3u8: 'https://s6.kkphimplayer6.com/v/index.m3u8' }] }]
+    },
+    'https://s6.kkphimplayer6.com/v/index.m3u8': adManifest
+  });
+  const det = await source('phim/tp--backup-film');
+  assert.equal(det.json.source, 'phimapi-backup');
+  assert.equal(det.json.movie.name, 'Phim Dự Phòng');
+  const m3u8Path = det.json.episodes[0].server_data[0].link_m3u8.replace('https://khophimqd.vercel.app/source/', '');
+  const stream = await source(m3u8Path);
+  assert.doesNotMatch(stream.hls, new RegExp(adClip));
 });
 
 test('HLS manifests rewrite relative resources and carry Vietnamese subtitles', () => {

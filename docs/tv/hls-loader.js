@@ -73,7 +73,7 @@
           return;
         }
         try {
-          var cfg = { enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0 };
+          var cfg = { enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, manifestLoadingTimeOut: 6000, levelLoadingTimeOut: 6000 };
           var fLoader = createTsFragmentLoader(global.Hls);
           if (fLoader) cfg.fLoader = fLoader;
           var hls = new global.Hls(cfg);
