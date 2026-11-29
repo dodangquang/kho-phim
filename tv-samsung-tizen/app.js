@@ -432,7 +432,7 @@
   function startPlayback(index, resume, isAutoFallback) {
     var episode = episodes()[index];
     if (!episode || !movie) return;
-    if (!isAutoFallback) { triedServers = {}; triedServers[activeServerIndex] = true; }
+    if (!isAutoFallback) { triedServers = {}; triedServers[serverIndex] = true; }
     var url = C.stream(episode);
     if (!url) { toast('Tập này chưa có luồng phát trực tiếp. Hãy chọn nguồn khác.'); return; }
     if (scene === 'player') saveProgress(false);
@@ -458,20 +458,21 @@
     player.open(url, resume || 0);
   }
   function tryNextFallbackServer() {
-    if (!detail || !detail.episodes || detail.episodes.length < 2 || !activeEpisode) return false;
-    var total = detail.episodes.length, offset, idx, srv, list, i, ep;
+    if (!servers || servers.length < 2 || !activeEpisode) return false;
+    var total = servers.length, offset, idx, srv, list, i, ep;
     for (offset = 1; offset < total; offset++) {
-      idx = (activeServerIndex + offset) % total;
+      idx = (serverIndex + offset) % total;
       if (triedServers[idx]) continue;
-      srv = detail.episodes[idx];
+      srv = servers[idx];
       list = srv && srv.server_data ? srv.server_data : [];
       for (i = 0; i < list.length; i++) {
         ep = list[i];
         if (ep && (ep.slug === activeEpisode.slug || ep.name === activeEpisode.name) && C.stream(ep)) {
           triedServers[idx] = true;
-          activeServerIndex = idx;
+          serverIndex = idx;
           episodePage = Math.floor(i / C.EPISODE_PAGE_SIZE);
-          renderDetail();
+          Array.prototype.forEach.call(el('servers').children, function (node, n) { node.classList.toggle('active', n === idx); });
+          renderEpisodes();
           text('player-message', 'Nguồn lỗi, đang tự chuyển sang ' + (srv.server_name || 'Server ' + (idx + 1)) + '...');
           startPlayback(i, player.position || 0, true);
           return true;

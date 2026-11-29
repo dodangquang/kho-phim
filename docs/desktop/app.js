@@ -45,6 +45,7 @@
 
   // Detail & Player State
   let currentMovieDetail = null;
+  let currentDetailEpisodes = [];
   let currentEpisodeList = [];
   let currentEpisode = null;
   let currentServerIndex = 0;
@@ -842,6 +843,7 @@
     enableDragScroll(serverTabsEl);
 
     const episodesArr = data.episodes || [];
+    currentDetailEpisodes = episodesArr;
     const history = getWatchHistory().find(x => x.slug === slug);
     const selectedName = preferredServer || (!data.audio && history ? history.serverName : '');
     const savedServer = selectedName ? episodesArr.findIndex(srv => srv.server_name === selectedName) : -1;
