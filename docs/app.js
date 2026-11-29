@@ -1097,8 +1097,7 @@
       if (!match) continue;
       triedServerIndices.add(idx);
       currentServerIndex = idx;
-      const buttons = document.querySelectorAll('#detail-servers .server-btn');
-      buttons.forEach((b, i) => b.classList.toggle('active', i === idx));
+      if (currentDetailMovie) renderDetailContent(currentDetailMovie, currentDetailEpisodes);
       const resumeSec = Number.isFinite(videoPlayer.currentTime) && videoPlayer.currentTime > 0 ? videoPlayer.currentTime : (lastRecordedHistorySec || 0);
       showPlayerToast(`Nguồn lỗi, đang tự chuyển sang ${srv.server_name || `Server ${idx + 1}`}...`);
       startVideoPlayback(currentPlayingMovie, match, list, srv.server_name || `Server ${idx + 1}`, resumeSec, true);

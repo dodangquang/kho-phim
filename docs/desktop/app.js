@@ -90,9 +90,9 @@
       if (!match) continue;
       triedServerIndices.add(idx);
       currentServerIndex = idx;
-      const pills = document.querySelectorAll('#tv-detail-servers .tv-server-pill');
+      const pills = document.querySelectorAll('#tv-server-tabs .tv-server-pill');
       pills.forEach((p, i) => p.classList.toggle('active', i === idx));
-      renderDetailEpisodes(list, srv.server_name);
+      if (typeof renderEpisodesForServer === 'function') renderEpisodesForServer(srv);
       const resumeMs = directSnapshot && directSnapshot.position > 0 ? Math.round(directSnapshot.position * 1000) : 0;
       const nextEp = {
         name: match.name || currentEpisode.name,

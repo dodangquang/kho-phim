@@ -171,6 +171,8 @@
           manifestLoadingTimeOut: 6000,
           levelLoadingTimeOut: 6000,
           fragLoadingTimeOut: 8000,
+          manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
+          playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
           startPosition: s.pendingSeek === null ? -1 : s.pendingSeek,
           ...(fLoader ? { fLoader } : {})
         });
@@ -191,15 +193,18 @@
           if (s.autoplay) { watch(s); play(s); }
         });
         hls.on(Hls.Events.ERROR, (_, data) => {
-          if (!live(s) || s.hls !== hls || !data.fatal) return;
+          if (!live(s) || s.hls !== hls || !data) return;
           const details = data.details || '';
           const status = data.response && data.response.code;
-          const unrecoverableLoad = details === 'manifestLoadError' || details === 'manifestLoadTimeOut' ||
-            details === 'levelLoadError' || details === 'levelLoadTimeOut' ||
-            status === 404 || status === 403 || status === 0;
+          const isLoadFailure = details === 'manifestLoadError' || details === 'manifestLoadTimeOut' ||
+            details === 'levelLoadError' || details === 'levelLoadTimeOut';
+          const unrecoverableLoad = isLoadFailure && (data.fatal || status === 404 || status === 403 || status === 0);
           if (unrecoverableLoad) {
             fail(s);
-          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && s.networkRetries++ < 1) {
+            return;
+          }
+          if (!data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && s.networkRetries++ < 1) {
             hls.startLoad(video.currentTime || 0);
             watch(s);
           } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && s.mediaRetries++ < 1) {

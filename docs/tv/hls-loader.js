@@ -73,7 +73,12 @@
           return;
         }
         try {
-          var cfg = { enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0, manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, manifestLoadingTimeOut: 6000, levelLoadingTimeOut: 6000 };
+          var cfg = {
+            enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0,
+            manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, manifestLoadingTimeOut: 6000, levelLoadingTimeOut: 6000,
+            manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
+            playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } }
+          };
           var fLoader = createTsFragmentLoader(global.Hls);
           if (fLoader) cfg.fLoader = fLoader;
           var hls = new global.Hls(cfg);
@@ -82,7 +87,11 @@
             if (player.token === token && player.hls === hls) hls.loadSource(url);
           });
           hls.on(global.Hls.Events.ERROR, function (event, data) {
-            if (data.fatal && player.token === token && player.hls === hls) player.fail('Không phát được nguồn HLS này. Nhấn Return để chọn nguồn khác.');
+            if (!data || player.token !== token || player.hls !== hls) return;
+            var details = data.details || '';
+            var status = data.response && data.response.code;
+            var unrecoverable = (details === 'manifestLoadError' || details === 'manifestLoadTimeOut' || details === 'levelLoadError' || details === 'levelLoadTimeOut') && (data.fatal || status === 404 || status === 403 || status === 0);
+            if (data.fatal || unrecoverable) player.fail('Không phát được nguồn HLS này. Nhấn Return để chọn nguồn khác.');
           });
           hls.attachMedia(player.video);
         } catch (ignore) { if (player.token === token) player.fail('Không khởi động được trình phát HLS. Nhấn Return để chọn nguồn khác.'); }
