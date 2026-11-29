@@ -8,7 +8,8 @@
   var sessionKey = 'khophim_sync_auth_v1';
   function read(key) { try { return JSON.parse(root.localStorage.getItem(key) || 'null'); } catch (ignore) { return null; } }
   try {
-    if (root.localStorage && root.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+    var host = root.location && root.location.hostname || '';
+    if (root.localStorage && host && !/^(127\.0\.0\.1|localhost)$/.test(host) && root.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
       ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(function (k) { root.localStorage.removeItem(k); });
       root.localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
     }

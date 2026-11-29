@@ -28,7 +28,8 @@
   let triedServerIndices = new Set();
 
   try {
-    if (localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+    const host = window.location && window.location.hostname || '';
+    if (host && !/^(127\.0\.0\.1|localhost)$/.test(host) && localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
       ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(k => localStorage.removeItem(k));
       localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
     }
