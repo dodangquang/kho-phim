@@ -29,6 +29,34 @@
     var source = global.MediaSource || global.WebKitMediaSource;
     return !!(source && typeof source.isTypeSupported === 'function');
   }
+  function stripPngTsHeader(data) {
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 380) return data;
+    var u8 = new Uint8Array(data);
+    if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return data;
+    var limit = Math.min(u8.length - 377, 4096);
+    for (var i = 8; i <= limit; i++) {
+      if (u8[i] === 0x47 && u8[i + 188] === 0x47 && u8[i + 376] === 0x47) return data.slice(i);
+    }
+    return data;
+  }
+  function createTsFragmentLoader(Hls) {
+    var BaseLoader = Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader;
+    if (!BaseLoader) return undefined;
+    function TsFragmentLoader(config) { BaseLoader.call(this, config); }
+    TsFragmentLoader.prototype = Object.create(BaseLoader.prototype);
+    TsFragmentLoader.prototype.constructor = TsFragmentLoader;
+    TsFragmentLoader.prototype.load = function (context, config, callbacks) {
+      var origSuccess = callbacks.onSuccess;
+      var wrapped = Object.assign({}, callbacks, {
+        onSuccess: function (response, stats, ctx, networkDetails) {
+          if (response && response.data) response.data = stripPngTsHeader(response.data);
+          return origSuccess.call(this, response, stats, ctx, networkDetails);
+        }
+      });
+      BaseLoader.prototype.load.call(this, context, config, wrapped);
+    };
+    return TsFragmentLoader;
+  }
   global.KhoWebHls = {
     canUseMse: canUseMse,
     preferMse: function () {
@@ -45,7 +73,10 @@
           return;
         }
         try {
-          var hls = new global.Hls({ enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0 });
+          var cfg = { enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0 };
+          var fLoader = createTsFragmentLoader(global.Hls);
+          if (fLoader) cfg.fLoader = fLoader;
+          var hls = new global.Hls(cfg);
           player.hls = hls;
           hls.on(global.Hls.Events.MEDIA_ATTACHED, function () {
             if (player.token === token && player.hls === hls) hls.loadSource(url);

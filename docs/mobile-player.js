@@ -117,7 +117,33 @@
       watch(s);
       if (s.autoplay) play(s);
     }
-    function mseStart(s) {
+  function stripPngTsHeader(data) {
+    if (!(data instanceof ArrayBuffer) || data.byteLength < 380) return data;
+    const u8 = new Uint8Array(data);
+    if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return data;
+    const limit = Math.min(u8.length - 377, 4096);
+    for (let i = 8; i <= limit; i++) {
+      if (u8[i] === 0x47 && u8[i + 188] === 0x47 && u8[i + 376] === 0x47) return data.slice(i);
+    }
+    return data;
+  }
+  function createTsFragmentLoader(Hls) {
+    const BaseLoader = Hls && Hls.DefaultConfig && Hls.DefaultConfig.loader;
+    if (!BaseLoader) return undefined;
+    return class TsFragmentLoader extends BaseLoader {
+      load(context, config, callbacks) {
+        const origSuccess = callbacks.onSuccess;
+        super.load(context, config, {
+          ...callbacks,
+          onSuccess(response, stats, ctx, networkDetails) {
+            if (response && response.data) response.data = stripPngTsHeader(response.data);
+            return origSuccess.call(this, response, stats, ctx, networkDetails);
+          }
+        });
+      }
+    };
+  }
+  function mseStart(s) {
       s.engine = 'loading-hls';
       clearWatchdog(s);
       loadHls().then(Hls => {
@@ -129,6 +155,7 @@
         video.load();
         // Required for ManagedMediaSource on newer iPhones.
         video.disableRemotePlayback = true;
+        const fLoader = createTsFragmentLoader(Hls);
         const hls = s.hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
@@ -138,7 +165,8 @@
           maxBufferSize: 24 * 1024 * 1024,
           capLevelToPlayerSize: true,
           startLevel: 0,
-          startPosition: s.pendingSeek === null ? -1 : s.pendingSeek
+          startPosition: s.pendingSeek === null ? -1 : s.pendingSeek,
+          ...(fLoader ? { fLoader } : {})
         });
         s.engine = 'hls';
         s.awaitingManifest = true;
