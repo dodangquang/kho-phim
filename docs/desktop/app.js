@@ -726,7 +726,7 @@
     domainList.innerHTML = '';
     const source = document.createElement('span');
     source.className = 'domain-pill active';
-    source.textContent = 'Tủ Phim';
+    source.textContent = 'Motchill';
     domainList.appendChild(source);
 
     document.getElementById('tv-clear-cache-btn').onclick = () => {
