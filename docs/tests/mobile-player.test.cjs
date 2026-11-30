@@ -162,7 +162,7 @@ test('desktop resolves the local pinned decoder from the shared script URL', () 
   const s = setup({ native: false, scriptSource: 'https://example.test/mobile-player.js?v=1' });
   assert.equal(s.context.KhoVideoPlayer, s.context.KhoMobilePlayer);
   s.player.open('one.m3u8');
-  assert.equal(s.scripts[0].src, 'https://example.test/tv/vendor/hls.light-1.7.3.min.js');
+  assert.equal(s.scripts[0].src, 'https://example.test/tv/vendor/hls-1.7.3.min.js');
 });
 
 test('paused restore seeks after readiness without autoplay or unmuting (native and MSE)', async () => {

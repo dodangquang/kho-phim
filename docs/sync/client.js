@@ -8,9 +8,14 @@
   var sessionKey = 'khophim_sync_auth_v1';
   function read(key) { try { return JSON.parse(root.localStorage.getItem(key) || 'null'); } catch (ignore) { return null; } }
   try {
-    var host = root.location && root.location.hostname || '';
-    if (root.localStorage && host && !/^(127\.0\.0\.1|localhost)$/.test(host) && root.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
-      ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(function (k) { root.localStorage.removeItem(k); });
+    var host = (root.location && root.location.hostname) || '';
+    if (root.localStorage && !/^(127\.0\.0\.1|localhost)$/.test(host) && root.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+      var toRemove = ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_migrated_v1', 'khophim_sync_v1_guest', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'];
+      for (var i = 0; i < root.localStorage.length; i++) {
+        var k = root.localStorage.key(i);
+        if (k && k.indexOf('khophim_sync_v1_') === 0 && k !== 'khophim_sync_auth_v1') toRemove.push(k);
+      }
+      toRemove.forEach(function (k) { root.localStorage.removeItem(k); });
       root.localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
     }
   } catch (ignore) {}

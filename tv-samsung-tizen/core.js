@@ -11,9 +11,14 @@
   C.EPISODE_PAGE_SIZE = 24;
   C.HISTORY_KEY = 'khophim_tv_watch_history';
   try {
-    var host = global.location && global.location.hostname || '';
-    if (global.localStorage && host && !/^(127\.0\.0\.1|localhost)$/.test(host) && global.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
-      ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(function (k) { global.localStorage.removeItem(k); });
+    var host = (global.location && global.location.hostname) || '';
+    if (global.localStorage && !/^(127\.0\.0\.1|localhost)$/.test(host) && global.localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+      var toRemove = ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_migrated_v1', 'khophim_sync_v1_guest', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'];
+      for (var i = 0; i < global.localStorage.length; i++) {
+        var k = global.localStorage.key(i);
+        if (k && k.indexOf('khophim_sync_v1_') === 0 && k !== 'khophim_sync_auth_v1') toRemove.push(k);
+      }
+      toRemove.forEach(function (k) { global.localStorage.removeItem(k); });
       global.localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
     }
   } catch (ignore) {}
@@ -27,7 +32,7 @@
     var url = C.safeUrl(value);
     if (url) return url;
     if (/^[a-z]+:/i.test(String(value))) return 'icon.png';
-    return (C.safeUrl(domain) || 'https://cdn.phimsrv.com').replace(/\/$/, '') + '/' + String(value).replace(/^\/+/, '');
+    return (C.safeUrl(domain) || 'https://motchillko.com').replace(/\/$/, '') + '/' + String(value).replace(/^\/+/, '');
   };
   C.stream = function (episode) {
     var direct = C.safeUrl(episode.link_m3u8 || episode.linkM3u8);

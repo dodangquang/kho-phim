@@ -59,9 +59,14 @@
   let triedServerIndices = new Set();
 
   try {
-    const host = window.location && window.location.hostname || '';
-    if (host && !/^(127\.0\.0\.1|localhost)$/.test(host) && localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
-      ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'].forEach(k => localStorage.removeItem(k));
+    const host = (window.location && window.location.hostname) || '';
+    if (!/^(127\.0\.0\.1|localhost)$/.test(host) && localStorage.getItem('khophim_source_migration_v') !== 'motchill-v1') {
+      const toRemove = ['khophim_history', 'kho_phim_history', 'phimmoi_history', 'khophim_desktop_watch_history', 'khophim_tv_watch_history', 'khophim_sync_migrated_v1', 'khophim_sync_v1_guest', 'khophim_sync_v1_records', 'khophim_sync_v1_tombstones'];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('khophim_sync_v1_') && k !== 'khophim_sync_auth_v1') toRemove.push(k);
+      }
+      toRemove.forEach(k => localStorage.removeItem(k));
       localStorage.setItem('khophim_source_migration_v', 'motchill-v1');
     }
   } catch (_) {}
@@ -88,7 +93,7 @@
       if (triedServerIndices.has(idx)) continue;
       const srv = currentDetailEpisodes[idx];
       const list = Array.isArray(srv && srv.server_data) ? srv.server_data : [];
-      const match = list.find(ep => ep && (ep.slug === currentEpisode.slug || ep.name === currentEpisode.name) && sanitizeUrl(ep.link_m3u8));
+      const match = list.find(ep => ep && (ep.slug === currentEpisode.slug || ep.name === currentEpisode.name) && (sanitizeUrl(ep.link_m3u8) || sanitizeUrl(ep.link_embed)));
       if (!match) continue;
       triedServerIndices.add(idx);
       currentServerIndex = idx;

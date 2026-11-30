@@ -3,7 +3,7 @@
   'use strict';
   let hlsDownload = null;
   const scriptSource = document.currentScript && document.currentScript.src;
-  const hlsSource = scriptSource ? new URL('tv/vendor/hls.light-1.7.3.min.js', scriptSource).href : 'tv/vendor/hls.light-1.7.3.min.js';
+  const hlsSource = scriptSource ? new URL('tv/vendor/hls-1.7.3.min.js', scriptSource).href : 'tv/vendor/hls-1.7.3.min.js';
 
   function loadHls() {
     if (global.Hls) return Promise.resolve(global.Hls);
@@ -121,7 +121,7 @@
     if (!(data instanceof ArrayBuffer) || data.byteLength < 380) return data;
     const u8 = new Uint8Array(data);
     if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return data;
-    const limit = Math.min(u8.length - 377, 4096);
+    const limit = Math.min(u8.length - 377, 16384);
     for (let i = 8; i <= limit; i++) {
       if (u8[i] === 0x47 && u8[i + 188] === 0x47 && u8[i + 376] === 0x47) return data.slice(i);
     }
@@ -162,9 +162,13 @@
           maxBufferLength: 15,
           maxMaxBufferLength: 30,
           backBufferLength: 20,
-          maxBufferSize: 24 * 1024 * 1024,
+          maxBufferSize: 64 * 1024 * 1024,
           capLevelToPlayerSize: true,
           startLevel: 0,
+          nudgeOffset: 0.2,
+          nudgeMaxRetry: 5,
+          maxBufferHole: 0.5,
+          renderTextTracksNatively: true,
           manifestLoadingMaxRetry: 0,
           levelLoadingMaxRetry: 0,
           fragLoadingMaxRetry: 2,
@@ -173,6 +177,7 @@
           fragLoadingTimeOut: 8000,
           manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
           playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
+          fragLoadPolicy: { default: { maxTimeToFirstByteMs: 8000, maxLoadTimeMs: 30000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 } } },
           startPosition: s.pendingSeek === null ? -1 : s.pendingSeek,
           ...(fLoader ? { fLoader } : {})
         });

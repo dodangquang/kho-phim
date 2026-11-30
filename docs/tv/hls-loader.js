@@ -18,7 +18,7 @@
     waiting.push(callback);
     if (script) return;
     script = document.createElement('script');
-    script.src = 'vendor/hls.light-1.7.3.min.js';
+    script.src = 'vendor/hls-1.7.3.min.js';
     script.async = true;
     script.onload = function () { complete(global.Hls ? null : new Error('HLS unavailable')); };
     script.onerror = function () { complete(new Error('HLS download failed')); };
@@ -33,7 +33,7 @@
     if (!(data instanceof ArrayBuffer) || data.byteLength < 380) return data;
     var u8 = new Uint8Array(data);
     if (u8[0] !== 0x89 || u8[1] !== 0x50 || u8[2] !== 0x4e || u8[3] !== 0x47) return data;
-    var limit = Math.min(u8.length - 377, 4096);
+    var limit = Math.min(u8.length - 377, 16384);
     for (var i = 8; i <= limit; i++) {
       if (u8[i] === 0x47 && u8[i + 188] === 0x47 && u8[i + 376] === 0x47) return data.slice(i);
     }
@@ -74,10 +74,12 @@
         }
         try {
           var cfg = {
-            enableWorker: true, maxBufferLength: 12, maxMaxBufferLength: 24, backBufferLength: 10, maxBufferSize: 16 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0,
+            enableWorker: true, maxBufferLength: 15, maxMaxBufferLength: 30, backBufferLength: 10, maxBufferSize: 64 * 1024 * 1024, capLevelToPlayerSize: true, startLevel: 0,
+            nudgeOffset: 0.2, nudgeMaxRetry: 5, maxBufferHole: 0.5, renderTextTracksNatively: true,
             manifestLoadingMaxRetry: 0, levelLoadingMaxRetry: 0, manifestLoadingTimeOut: 6000, levelLoadingTimeOut: 6000,
             manifestLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
-            playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } }
+            playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 6000, maxLoadTimeMs: 8000, timeoutRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 }, errorRetry: { maxNumRetry: 0, retryDelayMs: 0, maxRetryDelayMs: 0 } } },
+            fragLoadPolicy: { default: { maxTimeToFirstByteMs: 8000, maxLoadTimeMs: 30000, timeoutRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 }, errorRetry: { maxNumRetry: 2, retryDelayMs: 500, maxRetryDelayMs: 2000 } } }
           };
           var fLoader = createTsFragmentLoader(global.Hls);
           if (fLoader) cfg.fLoader = fLoader;

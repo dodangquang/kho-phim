@@ -1,8 +1,22 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createSource, parseItems, parseDetail, parseWatchPage, encodeStreamToken, withSubtitles, secureUrl, isPrivate } = require('../../lib/tuphim');
-const { filterAds } = require('../../lib/hls-ads');
+const {
+  createSource,
+  parseItems,
+  parseDetail,
+  parseWatchPage,
+  encodeStreamToken,
+  withSubtitles,
+  secureUrl,
+  isPrivate,
+  extractStreamVsM3u8,
+  embedRank,
+  isSafeEmbed,
+  selectBestEmbedServer,
+  effectiveM3u8Servers
+} = require('../../lib/tuphim');
+const { filterAds, filterableHost } = require('../../lib/hls-ads');
 
 function itemHtml(slug, title, label = 'Tập 1 Vietsub', img = '/wp-content/uploads/2026/11/' + slug + '.webp') {
   return '<li class="item no-margin-left"><span class="label">' + label + '</span>' +
@@ -372,3 +386,404 @@ test('invalid pagination is rejected before upstream access', async () => {
   for (const page of ['-1', 'NaN', '1.5', '100001']) await assert.rejects(source('danh-sach/phim-moi-cap-nhat', new URLSearchParams({ page })), { status: 400 });
   assert.equal(requests.length, 0);
 });
+
+test('filterableHost matches numbered kkphimplayer domains and rejects malformed or unrelated hosts', () => {
+  for (const u of [
+    'https://a.kvp726.com/2026/a/index.m3u8',
+    'https://s5.phim1280.tv/2026/a/index.m3u8',
+    'https://s6.kkphimplayer6.com/2026/a/index.m3u8',
+    'https://kkphimplayer7.com/2026/a/index.m3u8',
+    'https://v7.kkphimplayer7.com/20260712/IMZi1oCd/index.m3u8',
+    'https://kkphimplayer8.com/2026/a/index.m3u8',
+    'https://kkphimplayer.com/2026/a/index.m3u8'
+  ]) assert.equal(filterableHost(u), true, u);
+  for (const u of [
+    'https://v13.streamvsmov.com/stream/abc/master.m3u8',
+    'https://evil-kkphimplayer7.com/index.m3u8',
+    'https://kkphimplayer7.com.evil.com/index.m3u8',
+    'not-a-url',
+    ''
+  ]) assert.equal(filterableHost(u), false, u);
+});
+
+test('filteredStream strips ads on v7.kkphimplayer7.com and redirects on 404/500/timeout/HTML', async () => {
+  const v7Url = 'https://v7.kkphimplayer7.com/20260712/IMZi1oCd/index.m3u8';
+  const { source: okSource } = mocked({
+    [sampleWatchUrl]: watchHtml('sample-film', [], [{ link: v7Url, source: 'main', type: 'm3u8' }]),
+    [v7Url]: adManifest
+  });
+  const ok = await okSource('stream/' + sampleToken + '/index.m3u8');
+  assert.doesNotMatch(ok.hls, new RegExp(adClip));
+
+  for (const [hostUrl, makeResp] of [
+    ['https://a.kvp726.com/movie/master.m3u8', () => new Response('Not Found', { status: 404 })],
+    ['https://v7.kkphimplayer7.com/movie/master.m3u8', () => new Response('Server Error', { status: 500 })],
+    ['https://s5.phim1280.tv/movie/master.m3u8', () => new Response('<html>Just a moment</html>', { status: 200 })],
+    ['https://a.kvp726.com/movie/timeout.m3u8', () => Promise.reject(new DOMException('Timeout', 'TimeoutError'))]
+  ]) {
+    const source = createSource({
+      lookup: async () => [{ address: '93.184.216.34' }],
+      fetchImpl: async target => target.includes('/xem-phim/')
+        ? new Response(watchHtml('sample-film', [], [{ link: hostUrl, source: 'main', type: 'm3u8' }]))
+        : makeResp()
+    });
+    assert.deepEqual(await source('stream/' + sampleToken + '/index.m3u8'), { redirect: hostUrl });
+  }
+});
+
+test('linksCache keeps playlist-N resilient on subsequent master 404 while preserving bounds checks and cold redirect', async () => {
+  let time = 0;
+  let masterStatus = 200;
+  let variantStatus = 200;
+  const masterUrl = 'https://a.kvp726.com/movie/master.m3u8';
+  const variantUrl = 'https://a.kvp726.com/movie/3500kb/index.m3u8';
+  const source = createSource({
+    now: () => time,
+    lookup: async () => [{ address: '93.184.216.34' }],
+    fetchImpl: async url => {
+      if (url === sampleWatchUrl) return new Response(watchHtml('sample-film', [], [{ link: masterUrl, source: 'main', type: 'm3u8' }]));
+      if (url === masterUrl) {
+        return masterStatus === 200
+          ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3500000\n3500kb/index.m3u8\n')
+          : new Response('Not Found', { status: masterStatus });
+      }
+      if (url === variantUrl) {
+        return variantStatus === 200 ? new Response(adManifest) : new Response('Not Found', { status: variantStatus });
+      }
+      throw new Error('Unexpected URL ' + url);
+    }
+  });
+  const master = await source('stream/' + sampleToken + '/index.m3u8');
+  assert.match(master.hls, /playlist-0\.m3u8/);
+  // Expire 15s manifest cache while staying within 10m linksCache TTL
+  time = 20000;
+  masterStatus = 404;
+  const filteredVariant = await source('stream/' + sampleToken + '/playlist-0.m3u8');
+  assert.doesNotMatch(filteredVariant.hls, new RegExp(adClip));
+  await assert.rejects(source('stream/' + sampleToken + '/playlist-1.m3u8'), { status: 404 });
+
+  // If variant also 404s after manifest cache expires, redirect straight to variantUrl
+  time = 40000;
+  variantStatus = 404;
+  assert.deepEqual(await source('stream/' + sampleToken + '/playlist-0.m3u8'), { redirect: variantUrl });
+
+  // Cold instance (no linksCache) receiving playlist-0.m3u8 when master 404s redirects to masterUrl
+  const coldSource = createSource({
+    lookup: async () => [{ address: '93.184.216.34' }],
+    fetchImpl: async url => url === sampleWatchUrl
+      ? new Response(watchHtml('sample-film', [], [{ link: masterUrl, source: 'main', type: 'm3u8' }]))
+      : new Response('Not Found', { status: 404 })
+  });
+  assert.deepEqual(await coldSource('stream/' + sampleToken + '/playlist-0.m3u8'), { redirect: masterUrl });
+  // Multi-level playlist-0-0.m3u8 with linksCache when masters 404 after 15s manifest cache expires
+  let mlTime = 0;
+  let mlFailMasters = false;
+  const mlRoot = 'https://a.kvp726.com/ml/master.m3u8';
+  const mlNested = 'https://a.kvp726.com/ml/nested.m3u8';
+  const mlLeaf = 'https://a.kvp726.com/ml/leaf/index.m3u8';
+  const mlSource = createSource({
+    now: () => mlTime,
+    lookup: async () => [{ address: '93.184.216.34' }],
+    fetchImpl: async url => {
+      if (url === sampleWatchUrl) return new Response(watchHtml('sample-film', [], [{ link: mlRoot, source: 'main', type: 'm3u8' }]));
+      if (url === mlRoot) return mlFailMasters ? new Response('Not Found', { status: 404 }) : new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3500000\nnested.m3u8\n');
+      if (url === mlNested) return mlFailMasters ? new Response('Not Found', { status: 404 }) : new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3500000\nleaf/index.m3u8\n');
+      if (url === mlLeaf) return new Response(adManifest);
+      throw new Error('Unexpected URL ' + url);
+    }
+  });
+  await mlSource('stream/' + sampleToken + '/index.m3u8');
+  await mlSource('stream/' + sampleToken + '/playlist-0.m3u8');
+  mlTime = 20000;
+  mlFailMasters = true;
+  const mlLeafRes = await mlSource('stream/' + sampleToken + '/playlist-0-0.m3u8');
+  assert.doesNotMatch(mlLeafRes.hls, new RegExp(adClip));
+});
+
+test('subtitle manifest fetch redirects on 404 or non-EXTM3U while still blocking SSRF and encryption', async () => {
+  const url = 'https://s5.phim1280.tv/movie/index.m3u8';
+  for (const resp of [() => new Response('Not Found', { status: 404 }), () => new Response('<html>error</html>', { status: 200 })]) {
+    const source = createSource({
+      lookup: async () => [{ address: '93.184.216.34' }],
+      fetchImpl: async target => target === sampleWatchUrl
+        ? new Response(watchHtml('sample-film', [], [{ link: url, subtitle: 'https://v8.streamvsmov.com/sub.vtt', source: 'main', type: 'm3u8' }]))
+        : resp()
+    });
+    assert.deepEqual(await source('stream/' + sampleToken + '/index.m3u8'), { redirect: url });
+  }
+  const encryptedSource = createSource({
+    lookup: async () => [{ address: '93.184.216.34' }],
+    fetchImpl: async target => target === sampleWatchUrl
+      ? new Response(watchHtml('sample-film', [], [{ link: url, subtitle: 'https://v8.streamvsmov.com/sub.vtt', source: 'main', type: 'm3u8' }]))
+      : new Response('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="https://s5.phim1280.tv/k"\n#EXTINF:4,\nseg.ts\n#EXT-X-ENDLIST\n')
+  });
+  await assert.rejects(encryptedSource('stream/' + sampleToken + '/index.m3u8'), { status: 502 });
+});
+
+test('VIP #4 HLS extraction, embed ranking, multi-episode embeds and /source/embed/<token>', async () => {
+  const uuid = '53f9be2d-197e-40c1-aafd-a47a168fb457';
+  const vsVideo = 'https://v14.streamvsmov.com/video/' + uuid;
+  assert.equal(extractStreamVsM3u8(vsVideo), 'https://v14.streamvsmov.com/stream/' + uuid + '/master.m3u8');
+  assert.equal(extractStreamVsM3u8('https://evil.example/video/' + uuid), '');
+  assert.equal(embedRank(vsVideo), 3);
+  assert.equal(embedRank('https://embed3.streamc.xyz/embed.php?hash=abc'), 2);
+  assert.equal(embedRank('https://player.phimapi.com/player/?url=https://a.kvp726.com/a.m3u8'), 1);
+  assert.equal(embedRank('https://evil.example/embed'), 0);
+  assert.equal(isSafeEmbed('http://embed3.streamc.xyz/embed.php?hash=abc'), '');
+
+  // Single movie with VIP #1 + VIP #3 + VIP #4 (no VIP #2)
+  const { source } = mocked({
+    'https://motchillko.com/phim/harry/': detailHtml('harry', 'Harry Potter', '/xem-phim/harry/tap-full-sv-0/'),
+    'https://motchillko.com/xem-phim/harry/tap-full-sv-0/': watchHtml('harry', [], [
+      { name: 'VIP #1', type: 'm3u8', source: 'main', link: 'https://s6.kkphimplayer6.com/2025/a/index.m3u8' },
+      { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://embed3.streamc.xyz/embed.php?hash=af1bd7' },
+      { name: 'VIP #4', type: 'embed', source: 'embed_vs', link: vsVideo }
+    ])
+  });
+  const det = await source('phim/tp--harry');
+  assert.deepEqual(det.json.episodes.map(s => s.server_name), ['Vietsub (VIP #1)', 'Vietsub (VIP #4)']);
+  assert.equal(det.json.episodes[0].server_data[0].server_source, 'main');
+  assert.equal(det.json.episodes[1].server_data[0].server_source, 'embed_vs');
+  assert.equal(det.json.episodes[0].server_data[0].link_embed, vsVideo);
+
+  const vip4Path = det.json.episodes[1].server_data[0].link_m3u8.replace('https://khophimqd.vercel.app/source/', '');
+  assert.deepEqual(await source(vip4Path), { redirect: 'https://v14.streamvsmov.com/stream/' + uuid + '/master.m3u8' });
+
+  // When VIP #2 (vs) AND VIP #4 (embed_vs) both exist, do not duplicate streamvsmov HLS and preserve subtitle_url
+  const eff = effectiveM3u8Servers([
+    { name: 'VIP #1', type: 'm3u8', source: 'main', link: 'https://a.kvp726.com/a.m3u8' },
+    { name: 'VIP #2', type: 'm3u8', source: 'vs', link: 'https://v14.streamvsmov.com/stream/' + uuid + '/master.m3u8', subtitle: 'https://v14.streamvsmov.com/sub.vtt' },
+    { name: 'VIP #4', type: 'embed', source: 'embed_vs', link: vsVideo }
+  ]);
+  assert.deepEqual(eff.map(s => s.source), ['main', 'vs']);
+
+  // Multi-episode series link_embed + /source/embed/<token> + embed-only group + vs/embed_vs fallback symmetry
+  const ep2Embed = 'https://embed11.streamc.xyz/embed.php?hash=ep2';
+  const { source: seriesSource } = mocked({
+    'https://motchillko.com/phim/multi/': detailHtml('multi', 'Multi Ep', '/xem-phim/multi/tap-01-sv-0/'),
+    'https://motchillko.com/xem-phim/multi/tap-01-sv-0/': watchHtml('multi', [
+      { label: 'Vietsub', episodes: [{ epSlug: 'tap-01-sv-0', name: '01' }, { epSlug: 'tap-02-sv-0', name: '02' }] },
+      { label: 'Lồng Tiếng', episodes: [{ epSlug: 'tap-01-sv-1', name: '01' }] }
+    ], [
+      { name: 'VIP #1', type: 'm3u8', source: 'main', link: 'https://a.kvp726.com/ep1.m3u8' },
+      { name: 'VIP #2', type: 'm3u8', source: 'vs', link: 'https://v13.streamvsmov.com/stream/' + uuid + '/master.m3u8', subtitle: 'https://v13.streamvsmov.com/sub.vtt' },
+      { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://embed3.streamc.xyz/embed.php?hash=ep1' },
+      { name: 'VIP #4', type: 'embed', source: 'embed_vs', link: vsVideo }
+    ]),
+    'https://motchillko.com/xem-phim/multi/tap-02-sv-0/': watchHtml('multi', [], [
+      { name: 'VIP #3', type: 'embed', source: 'embed', link: ep2Embed },
+      { name: 'VIP #3 Bad', type: 'embed', source: 'other', link: 'https://evil.example/hijack' },
+      { name: 'VIP #4', type: 'embed', source: 'embed_vs', link: 'https://v15.streamvsmov.com/video/' + uuid }
+    ]),
+    'https://motchillko.com/xem-phim/multi/tap-01-sv-1/': watchHtml('multi', [], [
+      { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://embed2.streamc.xyz/embed.php?hash=lt1' }
+    ]),
+    'https://motchillko.com/xem-phim/multi/tap-missing/': watchHtml('multi', [], [
+      { name: 'VIP #3 Bad', type: 'embed', source: 'embed', link: 'https://evil.example/no' }
+    ])
+  });
+  const sDet = await seriesSource('phim/tp--multi');
+  assert.equal(sDet.json.episodes[0].server_data[0].link_embed, vsVideo);
+  assert.match(sDet.json.episodes[0].server_data[1].link_embed, /\/source\/embed\/[A-Za-z0-9_-]+$/);
+  assert.equal(sDet.json.episodes[1].server_data[0].subtitle_url, 'https://v13.streamvsmov.com/sub.vtt');
+  assert.equal(sDet.json.episodes[2].server_name, 'Lồng Tiếng (VIP #3)');
+  assert.equal(sDet.json.episodes[2].server_data[0].link_m3u8, '');
+  assert.equal(sDet.json.episodes[2].server_data[0].link_embed, 'https://embed2.streamc.xyz/embed.php?hash=lt1');
+
+  // 'vs' token on ep2 (which only has embed_vs) falls back to extracted VIP #4 HLS
+  const ep2VsToken = sDet.json.episodes[1].server_data[1].link_m3u8.replace('https://khophimqd.vercel.app/source/', '');
+  assert.deepEqual(await seriesSource(ep2VsToken), { redirect: 'https://v15.streamvsmov.com/stream/' + uuid + '/master.m3u8' });
+
+  const embedPath = sDet.json.episodes[0].server_data[1].link_embed.replace('https://khophimqd.vercel.app/source/', '');
+  assert.deepEqual(await seriesSource(embedPath), { redirect: 'https://v15.streamvsmov.com/video/' + uuid });
+  await assert.rejects(seriesSource('embed/' + encodeStreamToken('multi', 'tap-missing', 'embed')), { status: 404 });
+});
+
+test('api/tuphim.js emits 302 Location for /source/embed/<token> and 404 on missing embed', async () => {
+  const originalFetch = global.fetch;
+  const epToken = encodeStreamToken('embed-api', 'tap-01-sv-0', 'embed');
+  const missingToken = encodeStreamToken('embed-api', 'tap-02-sv-0', 'embed');
+  global.fetch = async url => {
+    if (url.includes('tap-01-sv-0')) {
+      return new Response(watchHtml('embed-api', [], [
+        { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://embed3.streamc.xyz/embed.php?hash=ok' }
+      ]));
+    }
+    return new Response(watchHtml('embed-api', [], [
+      { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://evil.example/nope' }
+    ]));
+  };
+  let handler;
+  try { delete require.cache[require.resolve('../../api/tuphim')]; handler = require('../../api/tuphim'); }
+  finally { global.fetch = originalFetch; }
+  global.fetch = async url => {
+    if (url.includes('tap-01-sv-0')) {
+      return new Response(watchHtml('embed-api', [], [
+        { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://embed3.streamc.xyz/embed.php?hash=ok' }
+      ]));
+    }
+    return new Response(watchHtml('embed-api', [], [
+      { name: 'VIP #3', type: 'embed', source: 'embed', link: 'https://evil.example/nope' }
+    ]));
+  };
+  try {
+    for (const method of ['GET', 'HEAD']) {
+      const headers = {};
+      const res = { setHeader(k, v) { headers[k] = v; }, end(b) { this.body = b; } };
+      await handler({ method, url: '/source/embed/' + epToken, query: { path: 'embed/' + epToken } }, res);
+      assert.equal(res.statusCode, 302);
+      assert.equal(headers['Location'], 'https://embed3.streamc.xyz/embed.php?hash=ok');
+      assert.equal(headers['Cache-Control'], 'no-store');
+    }
+    const headers404 = {};
+    const res404 = { setHeader(k, v) { headers404[k] = v; }, end(b) { this.body = b; } };
+    await handler({ method: 'GET', url: '/source/embed/' + missingToken, query: { path: 'embed/' + missingToken } }, res404);
+    assert.equal(res404.statusCode, 404);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test('mirror 301 loops back to failed hosts are blocked and legitimate redirects align active site', async () => {
+  const hits = [];
+  const source = createSource({
+    fetchImpl: async url => {
+      hits.push(url);
+      if (url.startsWith('https://motchillko.com/')) return new Response('Down', { status: 503 });
+      if (url.startsWith('https://motchilli.biz/') || url.startsWith('https://motchillm.net/')) {
+        return new Response('', { status: 301, headers: { Location: 'https://motchillko.com/danh-sach/phim-bo/' } });
+      }
+      if (url.startsWith('https://phimapi.com/')) {
+        return new Response(JSON.stringify({
+          status: true,
+          data: { items: [{ slug: 'from-backup', name: 'Backup', type: 'series', poster_url: 'https://phimimg.com/b.webp' }], params: { pagination: { currentPage: 1, totalPages: 1 } } }
+        }));
+      }
+      throw new Error('Unexpected ' + url);
+    }
+  });
+  const res = await source('danh-sach/phim-bo');
+  assert.equal(res.json.source, 'phimapi-backup');
+  assert.equal(hits.filter(u => u.startsWith('https://motchillko.com/')).length, 1);
+
+  // Legitimate redirect when motchillko.com has NOT failed yet, then failure on motchillko.com skips re-hitting it
+  let phase = 1;
+  const phase3Hits = [];
+  const source2 = createSource({
+    fetchImpl: async url => {
+      if (phase === 1) {
+        if (url.startsWith('https://motchillko.com/')) return new Response('Down', { status: 502 });
+        if (url.startsWith('https://motchilli.biz/')) return new Response(listPageHtml(itemHtml('m1', 'Mirror 1', 'Full Vietsub', '/p1.webp')));
+      }
+      if (phase === 2) {
+        if (url.startsWith('https://motchilli.biz/')) return new Response('', { status: 301, headers: { Location: 'https://motchillko.com/danh-sach/phim-le/' } });
+        if (url.startsWith('https://motchillko.com/')) return new Response(listPageHtml(itemHtml('m0', 'Primary', 'Full Vietsub', '/p0.webp')));
+      }
+      if (phase === 3) {
+        phase3Hits.push(url);
+        if (url.startsWith('https://motchillko.com/')) return new Response('', { status: 301, headers: { Location: '' } });
+        if (url.startsWith('https://motchilli.biz/')) return new Response('', { status: 301, headers: { Location: 'https://motchillko.com/danh-sach/hoat-hinh/' } });
+        if (url.startsWith('https://motchillm.net/')) return new Response(listPageHtml(itemHtml('m2', 'Mirror 2', 'Full Vietsub', '/p2.webp')));
+      }
+      throw new Error('Unexpected ' + url);
+    }
+  });
+  const first = await source2('danh-sach/phim-bo');
+  assert.equal(first.json.items[0].poster_url, 'https://motchilli.biz/p1.webp');
+  phase = 2;
+  const second = await source2('danh-sach/phim-le');
+  assert.equal(second.json.items[0].poster_url, 'https://motchillko.com/p0.webp');
+  phase = 3;
+  const third = await source2('danh-sach/hoat-hinh');
+  assert.equal(third.json.items[0].poster_url, 'https://motchillm.net/p2.webp');
+  assert.equal(phase3Hits.filter(u => u.startsWith('https://motchillko.com/')).length, 1);
+});
+
+test('motchillFetch enforces per-mirror 3500ms and 6000ms total budget and phimapiJson uses 3000ms timeout', async () => {
+  let clock = 0;
+  const calls = [];
+  const source = createSource({
+    now: () => clock,
+    fetchImpl: async url => {
+      calls.push({ url, at: clock });
+      if (url.startsWith('https://phimapi.com/')) {
+        return new Response(JSON.stringify({ status: true, items: [{ slug: 'ok', name: 'OK', type: 'movie', poster_url: 'https://phimimg.com/o.webp' }] }));
+      }
+      clock += 3500;
+      throw new DOMException('Timeout', 'TimeoutError');
+    }
+  });
+  const r = await source('danh-sach/phim-moi-cap-nhat');
+  assert.equal(r.json.source, 'phimapi-backup');
+  // 2 Motchill attempts fit inside 6000ms (0ms and 3500ms); 3rd is skipped because at 7000ms remaining <= 200ms
+  assert.equal(calls.filter(c => !c.url.startsWith('https://phimapi.com/')).length, 2);
+});
+
+test('challenge HTML and missing containers trigger backup while genuine empty search stays on Motchill', async () => {
+  const challengeHtml = '<html><head><title>Just a moment...</title></head><body><div id="cf_chl_opt"></div></body></html>';
+  let backupCalled = false;
+  const { source } = mocked({
+    'https://motchillko.com/danh-sach/phim-bo/': challengeHtml,
+    'https://motchilli.biz/danh-sach/phim-bo/': '<html><body><style>.list-films.film-new{}</style><p>Broken</p></body></html>',
+    'https://motchillm.net/danh-sach/phim-bo/': '<div class="list-films film-new"><ul></ul></div>',
+    'https://phimapi.com/v1/api/danh-sach/phim-bo?page=1&limit=24': {
+      status: true,
+      data: { items: [{ slug: 'bk-bo', name: 'Phim Bộ Backup', type: 'series', poster_url: 'https://phimimg.com/b.webp' }], params: { pagination: { currentPage: 1, totalPages: 1 } } }
+    }
+  });
+  const listRes = await source('danh-sach/phim-bo');
+  assert.equal(listRes.json.source, 'phimapi-backup');
+  assert.equal(listRes.json.items[0].slug, 'tp--bk-bo');
+
+  // Audio categories returning challenge HTML across 5 pages fall back to phimapi-backup
+  const audioSource = createSource({
+    fetchImpl: async url => {
+      if (url.startsWith('https://phimapi.com/v1/api/danh-sach/phim-long-tieng')) {
+        return new Response(JSON.stringify({
+          status: true,
+          data: { items: [{ slug: 'lt-bk', name: 'LT Backup', type: 'series', poster_url: 'https://phimimg.com/lt.webp' }], params: { pagination: { currentPage: 1, totalPages: 1 } } }
+        }));
+      }
+      return new Response(challengeHtml, { status: 200 });
+    }
+  });
+  const audioRes = await audioSource('v1/api/danh-sach/phim-long-tieng');
+  assert.equal(audioRes.json.source, 'phimapi-backup');
+  assert.equal(audioRes.json.items[0].slug, 'tp--lt-bk');
+
+  // Genuine empty search returns source: 'motchill', items: [] without hitting phimapi
+  const searchSource = createSource({
+    fetchImpl: async url => {
+      if (url.startsWith('https://phimapi.com/')) { backupCalled = true; throw new Error('Should not call backup'); }
+      return new Response('<div class="list-films film-new"><ul><p>Rất tiếc, không có nội dung nào trùng khớp yêu cầu</p></ul></div>');
+    }
+  });
+  const emptySearch = await searchSource('v1/api/tim-kiem', new URLSearchParams({ keyword: 'khongcophimnao' }));
+  assert.equal(emptySearch.json.source, 'motchill');
+  assert.deepEqual(emptySearch.json.items, []);
+  assert.equal(backupCalled, false);
+});
+
+test('detail falls back to phimapi backup when 0 playable episodes exist, or returns clean empty metadata if absent on backup', async () => {
+  const { source: withBackup } = mocked({
+    'https://motchillko.com/phim/no-stream/': detailHtml('no-stream', 'No Stream', ''),
+    'https://phimapi.com/phim/no-stream': {
+      status: true,
+      movie: { slug: 'no-stream', name: 'No Stream Backup', type: 'single', poster_url: 'https://phimimg.com/p.webp' },
+      episodes: [{ server_name: 'Vietsub', server_data: [{ name: 'Full', slug: 'full', link_embed: 'https://player.phimapi.com/player/?url=https://a.kvp726.com/x.m3u8' }] }]
+    }
+  });
+  const det1 = await withBackup('phim/tp--no-stream');
+  assert.equal(det1.json.source, 'phimapi-backup');
+  assert.equal(det1.json.episodes[0].server_data[0].link_embed, 'https://player.phimapi.com/player/?url=https://a.kvp726.com/x.m3u8');
+
+  const { source: trailerOnly } = mocked({
+    'https://motchillko.com/phim/upcoming/': detailHtml('upcoming', 'Sắp Chiếu', ''),
+    'https://phimapi.com/phim/upcoming': { status: false }
+  });
+  const det2 = await trailerOnly('phim/tp--upcoming');
+  assert.equal(det2.json.source, 'motchill');
+  assert.equal(det2.json.movie.name, 'Sắp Chiếu');
+  assert.deepEqual(det2.json.episodes, []);
+});
+
