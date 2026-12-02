@@ -30,11 +30,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.phimmoitv.app.data.PlaybackSupport
 import com.phimmoitv.app.data.SourcePolicy
@@ -72,6 +75,8 @@ fun PlayerScreen(
         }
     }
     var currentEpisode by remember { mutableStateOf(initialEpisode) }
+    val failedEpisodeIds = remember(movieSlug) { mutableStateListOf<String>() }
+    val currentAllEpisodes by rememberUpdatedState(allEpisodes)
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var currentPos by remember { mutableStateOf(initialPositionMs.coerceAtLeast(0L)) }
@@ -101,8 +106,16 @@ fun PlayerScreen(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        ExoPlayer.Builder(context)
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            .setAllowCrossProtocolRedirects(true)
+
+        val mediaSourceFactory = DefaultMediaSourceFactory(context.applicationContext)
+            .setDataSourceFactory(PngStrippingDataSource.Factory(httpDataSourceFactory))
+
+        ExoPlayer.Builder(context.applicationContext)
             .setLoadControl(loadControl)
+            .setMediaSourceFactory(mediaSourceFactory)
             .build().apply {
                 trackSelectionParameters = trackSelectionParameters.buildUpon().setPreferredTextLanguage("vi").build()
                 playWhenReady = true
@@ -124,8 +137,33 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                errorMessage = "Lỗi phát video: ${error.localizedMessage}"
+                failedEpisodeIds.add(currentEpisode.id)
+                val nextServer = currentAllEpisodes.firstOrNull { ep ->
+                    ep.id != currentEpisode.id &&
+                        !failedEpisodeIds.contains(ep.id) &&
+                        ep.serverName != currentEpisode.serverName &&
+                        (ep.episodeSlug == currentEpisode.episodeSlug || ep.episodeName == currentEpisode.episodeName) &&
+                        SourcePolicy.isGatewayStream(ep.streamUrl)
+                }
+                if (nextServer != null) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Nguồn ${currentEpisode.serverName} lỗi, đang chuyển sang ${nextServer.serverName}...",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    episodePlayWhenReady = true
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+                    episodeStartPosition = pos
+                    currentPos = pos
+                    totalDuration = 0L
+                    isBuffering = true
+                    currentEpisode = nextServer
+                } else {
+                    isBuffering = false
+                    errorMessage = "Lỗi phát video: ${error.localizedMessage}"
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -173,8 +211,10 @@ fun PlayerScreen(
     fun switchEpisode(episode: EpisodeSource) {
         if (episode.id == currentEpisode.id) return
         saveCurrentProgress()
-        val position = if (episode.episodeSlug == currentEpisode.episodeSlug) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
-        episodePlayWhenReady = if (episode.episodeSlug == currentEpisode.episodeSlug) exoPlayer.playWhenReady else true
+        val sameEpisode = episode.episodeSlug == currentEpisode.episodeSlug
+        if (!sameEpisode) failedEpisodeIds.clear()
+        val position = if (sameEpisode) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
+        episodePlayWhenReady = if (sameEpisode) exoPlayer.playWhenReady else true
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         episodeStartPosition = position
@@ -191,7 +231,16 @@ fun PlayerScreen(
             isBuffering = false
             errorMessage = "Nguồn này không có video trực tiếp hợp lệ. Hãy chọn nguồn khác."
         } else {
-            exoPlayer.setMediaItem(MediaItem.fromUri(streamUrl), episodeStartPosition)
+            val sanitized = streamUrl.replace(" ", "%20")
+            val mediaItem = MediaItem.Builder()
+                .setUri(sanitized)
+                .apply {
+                    if (sanitized.contains("m3u8", ignoreCase = true)) {
+                        setMimeType(MimeTypes.APPLICATION_M3U8)
+                    }
+                }
+                .build()
+            exoPlayer.setMediaItem(mediaItem, episodeStartPosition)
             exoPlayer.prepare()
             exoPlayer.playWhenReady = episodePlayWhenReady
         }

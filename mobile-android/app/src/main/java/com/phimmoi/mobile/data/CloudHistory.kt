@@ -54,6 +54,7 @@ class CloudHistory private constructor(context: Context) {
 
     init {
         migrate()
+        migrateToMotchillV1()
         runCatching {
             val config = JSONObject(this.context.assets.open("firebase-config.json").bufferedReader().use { it.readText() })
             if (config.optBoolean("enabled") && config.optString("apiKey").isNotBlank() && config.optString("appId").isNotBlank()) {
@@ -86,6 +87,13 @@ class CloudHistory private constructor(context: Context) {
         val rows = runCatching { (gson.fromJson<List<WatchProgress>>(previous, type) ?: emptyList()).map(HistoryPolicy::fromProgress) }.getOrDefault(emptyList())
         write(HistorySyncState(rows = HistoryPolicy.merge(emptyList(), rows, 0)))
         prefs.edit().putBoolean("migrated", true).apply()
+    }
+    @Synchronized private fun migrateToMotchillV1() {
+        if (prefs.getBoolean("motchill_v1_history_cleared", false)) return
+        context.getSharedPreferences("phimmoi_watch_history", Context.MODE_PRIVATE).edit().clear().apply()
+        write(HistorySyncState(clearedAt = System.currentTimeMillis(), clearDirty = true))
+        prefs.edit().putBoolean("motchill_v1_history_cleared", true).apply()
+        changed()
     }
     @Synchronized fun ownerKey(): String = owner
     @Synchronized fun history(): List<WatchProgress> = read().rows.filter { !it.deleted }.take(60).map { it.progress() }

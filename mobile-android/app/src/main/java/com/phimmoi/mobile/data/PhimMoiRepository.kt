@@ -77,7 +77,7 @@ class PhimMoiRepository {
         val url = SourcePolicy.detailUrl(movieSlug, audioPreference) ?: return@withContext MovieDetail(
             title = movieSlug, slug = movieSlug, posterUrl = "", overview = SourcePolicy.LEGACY_MESSAGE
         )
-        val root = fetchJson(url) ?: return@withContext MovieDetail(movieSlug, movieSlug, "", overview = "Không tải được phim từ Tủ Phim. Vui lòng thử lại.")
+        val root = fetchJson(url) ?: return@withContext MovieDetail(movieSlug, movieSlug, "", overview = "Không tải được phim từ Motchill. Vui lòng thử lại.")
         val movie = root.optJSONObject("movie") ?: return@withContext MovieDetail(movieSlug, movieSlug, "")
         val poster = SourcePolicy.imageUrl(movie.optString("poster_url"))
         val thumb = SourcePolicy.imageUrl(movie.optString("thumb_url"))
@@ -85,7 +85,7 @@ class PhimMoiRepository {
         val servers = root.optJSONArray("episodes")
         if (servers != null) for (i in 0 until servers.length()) {
             val server = servers.optJSONObject(i) ?: continue
-            val name = server.optString("server_name", "Tủ Phim")
+            val name = server.optString("server_name", "Motchill")
             val data = server.optJSONArray("server_data") ?: continue
             for (j in 0 until data.length()) {
                 val episode = data.optJSONObject(j) ?: continue

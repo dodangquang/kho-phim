@@ -154,9 +154,9 @@ fun SettingsScreen(
 
         item {
             Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                Text("NGUỒN PHIM: TỦ PHIM", color = TextWhite, fontWeight = FontWeight.Bold)
+                Text("NGUỒN PHIM: MOTCHILL", color = TextWhite, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(8.dp))
-                Text("Danh mục và máy chủ phát được lấy từ Tủ Phim. Chọn Vietsub hoặc âm thanh tại danh sách máy chủ của từng phim.", color = TextMuted, fontSize = 13.sp)
+                Text("Danh mục và máy chủ phát được lấy từ Motchill. Chọn Vietsub hoặc âm thanh tại danh sách máy chủ của từng phim.", color = TextMuted, fontSize = 13.sp)
             }
         }
     }

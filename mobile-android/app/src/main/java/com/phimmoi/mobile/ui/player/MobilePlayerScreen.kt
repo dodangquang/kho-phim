@@ -127,6 +127,8 @@ fun MobilePlayerScreen(
     }
 
     var currentEp by remember { mutableStateOf(initialEpisode) }
+    val failedEpisodeIds = remember(movieSlug) { mutableStateListOf<String>() }
+    val currentAllEpisodes by rememberUpdatedState(allEpisodes)
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var currentPos by remember { mutableStateOf(initialPositionMs.coerceAtLeast(0L)) }
@@ -160,7 +162,7 @@ fun MobilePlayerScreen(
             .setAllowCrossProtocolRedirects(true)
 
         val mediaSourceFactory = DefaultMediaSourceFactory(context.applicationContext)
-            .setDataSourceFactory(httpDataSourceFactory)
+            .setDataSourceFactory(PngStrippingDataSource.Factory(httpDataSourceFactory))
 
         ExoPlayer.Builder(context.applicationContext)
             .setLoadControl(loadControl)
@@ -187,8 +189,35 @@ fun MobilePlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                isBuffering = false
-                errorMessage = "Lỗi phát video: ${error.localizedMessage}"
+                failedEpisodeIds.add(currentEp.id)
+                val nextServer = currentAllEpisodes.firstOrNull { ep ->
+                    ep.id != currentEp.id &&
+                        !failedEpisodeIds.contains(ep.id) &&
+                        ep.serverName != currentEp.serverName &&
+                        (ep.episodeSlug == currentEp.episodeSlug || ep.episodeName == currentEp.episodeName) &&
+                        SourcePolicy.isGatewayStream(ep.streamUrl)
+                }
+                if (nextServer != null) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "Nguồn ${currentEp.serverName} lỗi, đang chuyển sang ${nextServer.serverName}...",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    episodePlayWhenReady = true
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+                    episodeStartPosition = pos
+                    currentPos = pos
+                    totalDuration = 0L
+                    isSeeking = false
+                    seekSliderPos = 0f
+                    isBuffering = true
+                    currentEp = nextServer
+                } else {
+                    isBuffering = false
+                    errorMessage = "Lỗi phát video: ${error.localizedMessage}"
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -235,8 +264,10 @@ fun MobilePlayerScreen(
     fun switchEpisode(episode: EpisodeSource) {
         if (episode.id == currentEp.id) return
         saveCurrentProgress()
-        val position = if (episode.episodeSlug == currentEp.episodeSlug) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
-        episodePlayWhenReady = if (episode.episodeSlug == currentEp.episodeSlug) exoPlayer.playWhenReady else true
+        val sameEpisode = episode.episodeSlug == currentEp.episodeSlug
+        if (!sameEpisode) failedEpisodeIds.clear()
+        val position = if (sameEpisode) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
+        episodePlayWhenReady = if (sameEpisode) exoPlayer.playWhenReady else true
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         episodeStartPosition = position
